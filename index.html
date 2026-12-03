@@ -1141,15 +1141,29 @@ const Stats = (() => {
   // and serve the slow ones three times as often.
   const SPRINT_MIN = 20;
   function sprintReady() { return mulFluentCount() >= SPRINT_MIN; }
+  // Division facts lag: field data had most of them right but at 10-25s,
+  // and one slip among the last three kept a fact out of the sprint, so the
+  // slowest ones were the ones never sprinted. A division fact he gets right
+  // (6 of the last 8, the last one right) is known enough to sprint; a slow
+  // one comes up four times as often, and division is at least 40% of the
+  // draws once it is open.
+  const SPRINT_DIV_SHARE = 0.4;
+  function divKnown(f, now) {
+    if (isMasteredState(factState(f, now, FAST_BY_SKILL.div))) return true;
+    const rec = (f && f.recent) || '';
+    return (f.right || 0) >= 3 && rec.slice(-1) === '1' && rec.split('1').length - 1 >= 6;
+  }
   function sprintPool() {
     const now = Date.now(), pool = [];
-    const add = (op, k, f, fast) => {
-      if (!isMasteredState(factState(f, now, fast))) return;
+    const add = (op, k, f, slowW) => {
       const [a, b] = k.split('x').map(Number);
-      if (a >= 2 && b >= 2 && a <= 12 && b <= 12) pool.push({ op, a, b, w: f.avgT != null && f.avgT > AUTO_MS ? 3 : 1 });
+      if (a >= 2 && b >= 2 && a <= 12 && b <= 12) pool.push({ op, a, b, w: f.avgT != null && f.avgT > AUTO_MS ? slowW : 1 });
     };
-    for (const k in data.facts) add('×', k, data.facts[k]);
-    if (data.unlocked.division) for (const k in data.divFacts) add('÷', k, data.divFacts[k], FAST_BY_SKILL.div);
+    for (const k in data.facts) if (isMasteredState(factState(data.facts[k], now))) add('×', k, data.facts[k], 3);
+    if (data.unlocked.division) for (const k in data.divFacts) if (divKnown(data.divFacts[k], now)) add('÷', k, data.divFacts[k], 4);
+    const sum = op => pool.filter(p => p.op === op).reduce((t, p) => t + p.w, 0);
+    const M = sum('×'), D = sum('÷'), want = M * SPRINT_DIV_SHARE / (1 - SPRINT_DIV_SHARE);
+    if (D > 0 && D < want) for (const p of pool) if (p.op === '÷') p.w *= want / D;
     return pool;
   }
   // A score is facts right in the minute. The goal is the child's usual, the
@@ -4243,7 +4257,7 @@ function subAbsPerColumn(a, b) {
 // Keep in step with CACHE in sw.js — shown in the page footer so a stale
 // service-worker install is diagnosable from the device itself. Bump both
 // on every release, and stamp APP_UPDATED with the release date.
-const APP_VERSION = 'v76';
+const APP_VERSION = 'v77';
 const APP_UPDATED = '2026-12-03';
 // In-progress quiz survives refreshes/crashes/SW updates: every answer
 // keystroke snapshots the session to localStorage; a fresh page load resumes
