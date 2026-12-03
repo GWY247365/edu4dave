@@ -979,6 +979,13 @@ const Stats = (() => {
     const r = recentRate(name);
     return !!r && r.hits / r.n < 0.5;
   }
+  // Not failing, but not steady either: under 3 in 4 right over the last 5-8
+  // answers (5 of 8 on 2-digit × 2-digit). Brings back half the scaffolds a
+  // beginner gets, without the re-teach that struggling triggers.
+  function shaky(name) {
+    const r = recentRate(name);
+    return !!r && r.hits / r.n < 0.75;
+  }
   function strugglingDomains() {
     return STRUGGLE_DOMAINS.filter(struggling)
       .map(name => ({ name, ...recentRate(name) }))
@@ -1465,6 +1472,10 @@ const Stats = (() => {
         if (cross >= 2) { kind = 'misconception'; label = `${nm}: multiplies only tens × tens and ones × ones (${cross}×) — four products, not two; draw the area model`; }
         else if (shift >= 2) { kind = 'misconception'; label = `${nm}: treats the tens digit as ones (${shift}×) — the second row needs its zero`; }
         else if (one >= 2) { kind = 'misconception'; label = `${nm}: stops after one row (${one}×) — multiply by the tens AND the ones, then add`; }
+        else if (list.filter(e => e.slip || e.swap).length >= 2) {
+          kind = 'carry';
+          label = `${nm}: right method, but adding the parts slips (${list.filter(e => e.slip || e.swap).length}×) — write every part in a column, add like a sum, and estimate first (46 × 64 is about 50 × 60 = 3000)`;
+        }
         else label = `${nm}: missed ${list.length}×`;
       } else if (k.indexOf('geo.') === 0) {
         const mix = list.filter(e => e.mix).length, sides = list.filter(e => e.sides).length, bbox = list.filter(e => e.bbox).length;
@@ -1510,7 +1521,7 @@ const Stats = (() => {
         const tens = list.filter(e => e.ten).length, zero = list.filter(e => e.zero).length;
         const opName = k === 'bigmul' ? '2-digit ×' : k.indexOf('add:') === 0 ? 'Addition' : 'Subtraction';
         if (zero >= 2) { kind = 'misconception'; label = `Subtraction across a 0 (${zero}×) — a 0 in the tens has nothing to trade: trade from the hundreds first, so the 0 becomes 9`; }
-        else if (tens >= 2) { kind = 'carry'; label = `${opName}: answers off in the tens place (${tens}×) — a carry/borrow or place-value slip`; }
+        else if (tens >= 2) { kind = 'carry'; label = `${opName}: answers off in the tens or hundreds place (${tens}×) — a carry/borrow or place-value slip; check each column, then check backwards`; }
         else label = `${opName}: missed ${list.length}×`;
       }
       if (label) out.push({ key: k, kind, count: list.length, label, pair, lastD: last.d });
@@ -1765,7 +1776,7 @@ const Stats = (() => {
     }
     return Object.values(byKey).sort((x, y) => (x[tsField] || 0) - (y[tsField] || 0));
   }
-  return { recordMul, recordDiv, recordSkill, recordBucket, recordQuiz, pickMulFacts, pickDivFacts, pickBucket, getFact, getDivFact, getSkill, skillState, itemState, factWeight, bucketWeight, summary, streakStatus, reset, exportRaw, importMerge, getPinHash, setPin, isAdvanced, isUnlocked, checkUnlocks, markSeen, hasSeen, mulFluentCount, overallMulMastery, mulSeenCount, recentAccuracy, nextUnlock, divMasteredCount, wordSolidCount, bigmulRecentRight, fracBasicSolid, fracOpsProgress, fracSolid, recordPlace, placeTrend, skillP, struggling, strugglingDomains, stubbornAnswer, isSlowFact, automaticCount, sprintReady, sprintPool, recordSprint, getSprints, sprintGoal, pickDueFacts, pickDueDivFacts, getHist, getErrlog, pickMasteredFact, dueBacklog, reviewQuota, getSnaps, weekStats, repairSnaps, engineCheck, savePlan, getPlans, recordError, errorPatterns, getDaily, markDaily };
+  return { recordMul, recordDiv, recordSkill, recordBucket, recordQuiz, pickMulFacts, pickDivFacts, pickBucket, getFact, getDivFact, getSkill, skillState, itemState, factWeight, bucketWeight, summary, streakStatus, reset, exportRaw, importMerge, getPinHash, setPin, isAdvanced, isUnlocked, checkUnlocks, markSeen, hasSeen, mulFluentCount, overallMulMastery, mulSeenCount, recentAccuracy, nextUnlock, divMasteredCount, wordSolidCount, bigmulRecentRight, fracBasicSolid, fracOpsProgress, fracSolid, recordPlace, placeTrend, skillP, struggling, shaky, strugglingDomains, stubbornAnswer, isSlowFact, automaticCount, sprintReady, sprintPool, recordSprint, getSprints, sprintGoal, pickDueFacts, pickDueDivFacts, getHist, getErrlog, pickMasteredFact, dueBacklog, reviewQuota, getSnaps, weekStats, repairSnaps, engineCheck, savePlan, getPlans, recordError, errorPatterns, getDaily, markDaily };
 })();
 
 // Merge helpers for cross-device sync (keep the richer record, union history)
@@ -2704,7 +2715,35 @@ function wordTwist(q, tw) {
     .filter(v => Number.isInteger(v) && v > 0 && v !== q.ans && v !== q.trap);
   return { ...q, xf: 'extra', extra: x, extraVals: [...new Set(uses)], text: sentences.join(' ') };
 }
-function genWord(kind) {
+// Each story kind holds several variants, and the kind's weight hides a
+// variant he keeps missing behind the ones he gets right ("6 times as many
+// as B, find B" missed twice inside Sharing, whose other variants were
+// solid). So a missed variant is tracked on its own (skill 'wv.<variant>')
+// and served on purpose until it is right twice in a row.
+const W_VAR_KIND = { result: 'wjoin', change: 'wjoin', sep: 'wjoin', startjoin: 'wjoin', total: 'wjoin', start: 'wjoin',
+  diff: 'wcompare', 'more-add': 'wcompare', 'more-sub': 'wcompare', groups: 'wgroups', times: 'wgroups',
+  timesdiv: 'wshare', each: 'wshare', howmany: 'wshare' };
+const M_VAR_KIND = { 'groups-more': 'mgroups', 'groups-less': 'mgroups', 'cmp-more': 'mcompare', 'cmp-fewer': 'mcompare',
+  'lose-gain': 'mchange', 'gain-lose': 'mchange', 'rem-up': 'mrem', 'rem-down': 'mrem', 'rem-left': 'mrem' };
+function focusVariant(map, kinds) {
+  const due = Object.keys(map).filter(v => {
+    const st = Stats.getSkill('wv.' + v);
+    return st && st.wrong > 0 && !/11$/.test(st.recent || '') && kinds.includes(map[v]);
+  });
+  return due.length ? wPick(due) : null;
+}
+// Ask for a kind (or pick one) and, while a variant is due, aim for it: half
+// the time an open choice goes to its kind, and a matching kind retries until
+// the variant comes up (variants are random inside each generator).
+function aimVariant(kind, map, kinds, gen) {
+  const f = focusVariant(map, kinds);
+  if (f && !kind && Math.random() < 0.5) kind = map[f];
+  let q = gen(kind);
+  for (let i = 0; f && map[f] === q.wkind && q.wvar !== f && i < 12; i++) q = gen(q.wkind);
+  return q;
+}
+function genWord(kind) { return aimVariant(kind, W_VAR_KIND, W_KINDS, genWordOnce); }
+function genWordOnce(kind) {
   kind = kind || pickWordKind();
   const isReview = (() => {
     const st = Stats.getSkill('word.' + kind);
@@ -2875,7 +2914,8 @@ const M_REM_CTX = [
     story: (t, d, n) => `${n} has ${t} stickers and puts ${d} on each page of an album. How many pages can ${n} fill?`,
     left: (t, d, n) => `${n} has ${t} stickers and puts ${d} on each page of an album. How many stickers are left over after filling as many pages as possible?` },
 ];
-function genMulti(kind) {
+function genMulti(kind) { return aimVariant(kind, M_VAR_KIND, mKinds(), genMultiOnce); }
+function genMultiOnce(kind) {
   kind = kind || pickMultiKind();
   const st = Stats.getSkill('multi.' + kind);
   const isReview = !!st && (st.wrong || 0) > 0 && Stats.factWeight(st) > 1.5;
@@ -3064,18 +3104,24 @@ function genMul2(kind) {
   // Learners get the completion scaffold: the rows are shown, they finish it.
   const fresh = ['new', 'learning'].includes(Stats.skillState('mul2.' + kind));
   return { type: 'mul2', mk: kind, label: 'Multiplication · 2-digit × 2-digit', isReview, ...q,
-           scaffold: Stats.struggling('mul2') || (fresh && Math.random() < 0.5) ? { kind: 'rows' } : null };
+           scaffold: Stats.struggling('mul2') || ((fresh || Stats.shaky('mul2.' + kind)) && Math.random() < 0.5) ? { kind: 'rows' } : null };
 }
 function mul2Scaffold(q) {
   if (q.mk === 'tens') return `${q.a} × ${q.b} = ${q.a} × ${q.b / 10} × 10 = ${q.a * q.b / 10} × 10 =`;
   const bt = q.b - q.b % 10, bo = q.b % 10;
   return `${q.a} × ${q.b} = ${q.a} × ${bt} + ${q.a} × ${bo} = ${q.a * bt} + ${q.a * bo} =`;
 }
+// The right digits in the wrong order (4628 written 4826): a copying slip.
+function digitSwap(g, ans) {
+  const a = String(ans), b = String(g == null ? '' : g).trim();
+  return b !== a && b.length === a.length && [...b].sort().join('') === [...a].sort().join('');
+}
 function mul2Miss(q, g) { return listedMiss(q, g, d => d <= 20 || (d % 10 === 0 && d <= 900)); }
 function diagMul2(q, g) {
   const work = stepsText(q).join('\n'), m = mul2Miss(q, g);
   if (m.cls === 'blank') return { why: 'You left this one blank.', work, tip: q.plan };
   if (m.why) return { why: m.why, work, tip: q.plan };
+  if (digitSwap(g, q.ans)) return { why: `${g} has the right digits in the wrong order — the answer is ${q.ans}. The working was right; the copy slipped.`, work, tip: 'Read your answer back digit by digit against your working.' };
   if (m.cls === 'slip') return { why: `${g} is close to ${q.ans}: the method is right, but one product or a carry slipped. Check each part.`, work, tip: 'Write each partial product down before adding.' };
   return { why: `Let's use the area model.`, work, tip: q.plan };
 }
@@ -3964,6 +4010,15 @@ function diagAdd(q, g) {
   if (diff === -10) return { why: 'You missed the carry from ones to tens (off by 10).', work: buildAddWork(a, b), tip: backCheck(q, g) + 'When the ones add to 10 or more, add 1 to the tens.' };
   if (diff === -100) return { why: 'You missed the carry from tens to hundreds (off by 100).', work: buildAddWork(a, b), tip: backCheck(q, g) + 'When the tens add to 10 or more, add 1 to the hundreds.' };
   if (diff === -110) return { why: 'You missed both carries (off by 110).', work: buildAddWork(a, b), tip: backCheck(q, g) + 'Check each column right-to-left: any column ≥ 10? Carry 1.' };
+  if (diff === 10 || diff === 100) {
+    const col = diff === 10 ? 'tens' : 'hundreds';
+    return { why: `Off by ${diff}: one too many in the ${col}. A carry was added that was not there, or added twice.`, work: buildAddWork(a, b),
+             tip: backCheck(q, g) + `Only carry 1 when the column before really makes 10 or more — then add the ${col} again.` };
+  }
+  if (diff % 100 === 0 && Math.abs(diff) <= 900) {
+    return { why: `Off by ${Math.abs(diff)}: the hundreds column (or the carry into it) slipped.`, work: buildAddWork(a, b),
+             tip: backCheck(q, g) + 'Add the hundreds again, including any 1 carried from the tens.' };
+  }
 
   if (Math.abs(diff) <= 3) return { why: `So close — off by ${Math.abs(diff)}. A small slip in one column.`, work: buildAddWork(a, b), tip: backCheck(q, g) + 'Double-check each column total on scratch paper.' };
 
@@ -4188,8 +4243,8 @@ function subAbsPerColumn(a, b) {
 // Keep in step with CACHE in sw.js — shown in the page footer so a stale
 // service-worker install is diagnosable from the device itself. Bump both
 // on every release, and stamp APP_UPDATED with the release date.
-const APP_VERSION = 'v75';
-const APP_UPDATED = '2026-10-28';
+const APP_VERSION = 'v76';
+const APP_UPDATED = '2026-12-03';
 // In-progress quiz survives refreshes/crashes/SW updates: every answer
 // keystroke snapshots the session to localStorage; a fresh page load resumes
 // it (questions, typed answers, wall-clock timer) unless it's gone stale.
@@ -4431,7 +4486,9 @@ function retryWrong() {
 function errEntry(q) {
   const d = Date.now(), sc = q.scaffold ? 1 : 0;
   const num = v => Number(String(v == null ? '' : v).trim());
-  const tensSlip = v => { const df = Math.abs(num(v) - q.ans); return df >= 10 && df <= 90 && df % 10 === 0; };
+  // One column off: the tens (10-90) or the hundreds (100-900), e.g. a 1
+  // carried into the hundreds that was not there (805 + 338 = 1243).
+  const tensSlip = v => { const df = Math.abs(num(v) - q.ans); return (df >= 10 && df <= 90 && df % 10 === 0) || (df >= 100 && df <= 900 && df % 100 === 0); };
   if (q.type === 'mul' && q.big) {
     return { d, k: 'bigmul', g: String(q.given || ''), ans: String(q.ans), sc, ten: tensSlip(q.given) };
   }
@@ -4483,7 +4540,8 @@ function errEntry(q) {
   if (q.type === 'mul2') {
     const m = mul2Miss(q, String(q.given || '').trim() === '' ? NaN : Number(q.given));
     return { d, k: 'mul2.' + q.mk, x: [q.a, q.b], g: String(q.given || ''), ans: String(q.ans), sc,
-             cross: m.cls === 'cross', shift: m.cls === 'noshift' || m.cls === 'nozero', onerow: m.cls === 'onerow' };
+             cross: m.cls === 'cross', shift: m.cls === 'noshift' || m.cls === 'nozero', onerow: m.cls === 'onerow',
+             slip: m.cls === 'slip', swap: digitSwap(q.given, q.ans) };
   }
   if (q.type === 'geo') {
     const m = geoMiss(q, String(q.given || '').trim() === '' ? NaN : Number(q.given));
@@ -4521,6 +4579,11 @@ function submit(fromTimeout) {
     // retyped CORRECT answer, but grading must use the original in .given.
     if (Number.isInteger(id) && state.quiz[id] && !state.quiz[id]._imm) state.quiz[id].given = inp.value.trim();
   });
+  // A blank is not a wrong answer: say so before checking, so a rushed tap
+  // does not hand in half a quiz (field data: three quizzes handed in nearly
+  // empty in under 90 seconds, each blank logged as a miss on a known fact).
+  const blanks = state.quiz.filter(q => !answered(q)).length;
+  if (!fromTimeout && blanks && !confirm(`${blanks} question${blanks > 1 ? 's are' : ' is'} still blank. Check answers anyway?`)) return;
   state.submitted = true;
   state.finalElapsed = TIME_LIMIT_SEC - state.remaining;
   clearInterval(tickHandle);
@@ -4532,6 +4595,9 @@ function submit(fromTimeout) {
     // Capture mastery BEFORE recording (recording mutates it) so the
     // diagnosis can fade for a known fact slipped vs a fact still being learned.
     q._priorState = Stats.itemState(q);
+    // Skipped questions say nothing about what he knows: they are shown as
+    // not done, but leave mastery, scheduling and the error log alone.
+    if (!answered(q)) return;
     const ms = (q._t0 != null && q._t1 != null) ? (q._t1 - q._t0) : undefined;
     const sc = !!q.scaffold; // assisted answers earn reduced mastery credit
     if (q.type === 'mul' && q.big) Stats.recordSkill('bigmul', isRight, ms, sc);
@@ -4545,11 +4611,13 @@ function submit(fromTimeout) {
     else if (q.type === 'word' && q.multi) {
       Stats.recordSkill('multi', isRight, ms, sc);
       Stats.recordSkill('multi.' + q.wkind, isRight, ms, sc);
+      if (q.wvar) Stats.recordSkill('wv.' + q.wvar, isRight, ms, sc);
     }
     else if (q.type === 'word') {
       Stats.recordSkill('word', isRight, ms, sc);
       Stats.recordSkill('word.' + q.wkind, isRight, ms, sc);
       if (q.xf) Stats.recordSkill('wordx', isRight, ms, sc);   // stories with a transfer twist
+      if (q.wvar) Stats.recordSkill('wv.' + q.wvar, isRight, ms, sc);
     }
     else if (q.type === 'mul2') {
       Stats.recordSkill('mul2', isRight, ms, sc);
@@ -4567,7 +4635,9 @@ function submit(fromTimeout) {
     if (!isRight) { try { Stats.recordError(errEntry(q)); } catch {} }
   });
   const sessionKind = state.dailyStep === 'warmup' ? 'warmup' : state.immediate ? 'practice' : 'quiz';
-  if (!state.isPractice) Stats.recordQuiz(state.quiz.length, correctCount, state.finalElapsed, sessionKind, sessionQuestions(state.quiz));
+  // More than half blank is not a measurement: it is not scored or counted
+  // toward the streak (the daily step still moves on).
+  if (!state.isPractice && !mostlyBlank(state.quiz)) Stats.recordQuiz(state.quiz.length, correctCount, state.finalElapsed, sessionKind, sessionQuestions(state.quiz));
   if (!state.isPractice && (state.dailyStep === 'warmup' || state.dailyStep === 'quiz')) Stats.markDaily(state.dailyStep);
   // Sound feedback (opt-in via topbar): perfect → triumphant; mostly right →
   // happy chime; otherwise gentle low tone — never punishing. Guarded: an
@@ -5041,6 +5111,7 @@ function exprText(q) {
   if (q.type === 'word') return q.op || '';
   return '';
 }
+function mostlyBlank(quiz) { return quiz.filter(q => !answered(q)).length * 2 > quiz.length; }
 function answered(q) {
   if (q.type === 'ldiv') return String(q.givenQ || '') !== '' || String(q.givenR || '') !== '';
   if (q.type === 'fnam' || q.type === 'fadd' || q.type === 'fline') return (q.givenNum || '') !== '' || (q.givenDen || '') !== '';
@@ -5972,6 +6043,9 @@ function renderSummary() {
   else { title = "Mistakes help your brain grow."; sub = `Let's walk through each one — that's how these facts stick.`; }
   msg.appendChild(el('h2', null, title));
   msg.appendChild(el('p', null, sub));
+  if (!state.isPractice && mostlyBlank(state.quiz)) {
+    msg.appendChild(el('p', 'blank-note', "✏️ More than half was left blank, so this one doesn't count toward your scores or streak. Next time, try every question — a guess is fine."));
+  }
   wrap.appendChild(msg);
 
   // Effort attribution: call out "comeback" facts — review items (previously

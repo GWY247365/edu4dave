@@ -55,6 +55,14 @@ const browser = await chromium.launch(
 const page = await browser.newPage();
 const pageErrors = [];
 page.on('pageerror', e => pageErrors.push(e.message));
+// "N questions are still blank. Check answers anyway?" — the scenarios below
+// hand in partly answered quizzes on purpose. Other dialogs keep Playwright's
+// default (dismissed).
+const blankPrompts = [];
+page.on('dialog', d => {
+  if (/still blank/.test(d.message())) { blankPrompts.push(d.message()); d.accept(); }
+  else d.dismiss();
+});
 
 async function startIfReady() {
   const btn = await page.$('.ready-start');
@@ -1588,6 +1596,61 @@ check('the next time the same mistake shows the next version, and other mistakes
   /answer digit 2$/.test(ml.next) && ml.other === 'ldiv.bigrem', JSON.stringify(ml));
 const lj = await page.evaluate(() => fetch('lessons.json').then(r => r.json()));
 check('lessons.json is served and is valid', lj && typeof lj.lessons === 'object', JSON.stringify(lj).slice(0, 120));
+
+console.log('29. blanks are not mistakes, one column off is a carry slip, slips on 2-digit × 2-digit, a missed story variant comes back');
+const bl = await page.evaluate(() => {
+  const mk = (a, b, given) => ({ ...genMul(), a, b, ans: a * b, given });
+  Object.assign(state, { phase: 'quiz', isPractice: false, immediate: false, dailyStep: null, submitted: false });
+  const h0 = Stats.getHist().length, e0 = Stats.getErrlog().length, f0 = JSON.stringify(Stats.getFact(9, 7) || null);
+  state.quiz = [mk(9, 7, ''), mk(9, 6, ''), mk(9, 8, ''), mk(2, 3, '6')];
+  render(); submit(false);
+  const mostly = { hist: Stats.getHist().length - h0, err: Stats.getErrlog().length - e0,
+                   fact: JSON.stringify(Stats.getFact(9, 7) || null) === f0, note: !!document.querySelector('.blank-note') };
+  Object.assign(state, { submitted: false });
+  const h1 = Stats.getHist().length, e1 = Stats.getErrlog().length;
+  state.quiz = [mk(9, 7, ''), mk(9, 6, '55'), mk(9, 8, '72'), mk(2, 3, '6')];
+  render(); submit(false);
+  const some = { hist: Stats.getHist().length - h1, err: Stats.getErrlog().length - e1, note: !!document.querySelector('.blank-note'),
+                 last: Stats.getErrlog().slice(-1)[0].k };
+  return { mostly, some };
+});
+check('handing in with blanks asks first', blankPrompts.length >= 2, JSON.stringify(blankPrompts));
+check('mostly blank: not scored, nothing logged, the skipped fact untouched, and he is told why',
+  bl.mostly.hist === 0 && bl.mostly.err === 0 && bl.mostly.fact && bl.mostly.note, JSON.stringify(bl.mostly));
+check('one blank: the quiz counts, only the real miss is logged', bl.some.hist === 1 && bl.some.err === 1 && !bl.some.note && bl.some.last === 'mul:6x9',
+  JSON.stringify(bl.some));
+const cs = await page.evaluate(() => {
+  const add = (a, b, g) => ({ type: 'add', a, b, ans: a + b, given: String(g), bucket: 'add:2' });
+  const over = add(805, 338, 1243), nine = add(885, 884, 2669), off = add(805, 338, 1150);
+  const q2 = genMul2('full'), swapped = String(q2.ans).split('').reverse().join('');
+  q2.given = swapped;
+  return { over: errEntry(over).ten, nine: errEntry(nine).ten, off: errEntry(off).ten, why: diagnose(over, '1243').why,
+           sw: [digitSwap('4826', 4628), digitSwap('4628', 4628), digitSwap('482', 4628), digitSwap('4827', 4628)],
+           swapLog: swapped !== String(q2.ans) ? errEntry(q2).swap : true };
+});
+check('an answer off by exactly 100 (or 900) is a carry slip; other misses are not', cs.over && cs.nine && !cs.off && /hundreds/.test(cs.why), JSON.stringify(cs));
+check('2-digit × 2-digit: the right digits in the wrong order are named and logged', cs.sw.join() === 'true,false,false,false' && cs.swapLog, JSON.stringify(cs));
+const sl = await page.evaluate(() => {
+  const errs = [0, 1].map(i => ({ d: Date.now() + i, k: 'mul2.full', x: [46, 64 + i], g: String(2584 + i), ans: '2944', sc: 0, slip: true }));
+  errs.forEach(e => Stats.recordError(e));
+  const pat = Stats.errorPatterns().find(p => p.key === 'mul2.full');
+  for (const r of [1, 1, 0, 1, 0, 1, 1, 0]) Stats.recordSkill('zz.shaky', !!r);
+  for (const r of [1, 1, 1, 1, 1, 1, 0, 1]) Stats.recordSkill('zz.steady', !!r);
+  return { pat: pat && pat.label, shaky: Stats.shaky('zz.shaky'), steady: Stats.shaky('zz.steady') };
+});
+check('slips adding the parts become a named pattern', /adding the parts slips/.test(sl.pat || ''), JSON.stringify(sl));
+check('5 of 8 right is shaky (half the scaffolds come back); 7 of 8 is not', sl.shaky && !sl.steady, JSON.stringify(sl));
+const fv = await page.evaluate(() => {
+  Stats.recordSkill('wv.timesdiv', false, 9000);
+  const due = focusVariant(W_VAR_KIND, W_KINDS);
+  let hits = 0; const N = 60;
+  for (let i = 0; i < N; i++) if (genWord().wvar === 'timesdiv') hits++;
+  const aimed = genWord('wshare').wvar;
+  Stats.recordSkill('wv.timesdiv', true, 9000); Stats.recordSkill('wv.timesdiv', true, 9000);
+  return { due, share: hits / N, aimed, after: focusVariant(W_VAR_KIND, W_KINDS) };
+});
+check('a missed story variant is served on purpose until it is right twice in a row',
+  fv.due === 'timesdiv' && fv.share > 0.3 && fv.aimed === 'timesdiv' && fv.after === null, JSON.stringify(fv));
 
 console.log('13. a release is announced when the app is resumed, not only on reload');
 await page.goto(base);
