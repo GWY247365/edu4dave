@@ -527,6 +527,8 @@ html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);font-family:v
 .errpat-section{margin-top:14px}
 .errpat-row{font-size:13.5px;color:var(--ink-2);padding:5px 0;border-bottom:1px solid var(--border-soft);line-height:1.45}
 .errpat-row.errpat-hot{font-weight:600;color:var(--ink)}
+.rhythm{margin:8px 0 4px;font-size:13px;color:var(--ink-3)}
+.rhythm-gap{padding:8px 10px;border-radius:10px;background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;font-weight:600}
 .snap-section{margin-top:14px}
 .plan-history{margin-top:8px;font-size:13px}
 .plan-history summary{cursor:pointer;color:var(--brand-deep);font-weight:600;padding:6px 0}
@@ -1314,6 +1316,25 @@ const Stats = (() => {
   // Self-calibration report: everything a parent (or a developer) needs to
   // judge whether the engine is tracking reality — computed on device, so no
   // data ever has to leave it to be reviewed.
+  // Practice rhythm for the parent: days since the last session and how the
+  // last 30 days went. A break shows up nowhere else (field data: five days
+  // off in late November, visible only as a reset streak), and only the
+  // parent can bring the routine back.
+  function practiceRhythm() {
+    const days = new Set();
+    for (const h of data.hist || []) days.add(todayKey(new Date(h.d)));
+    for (const x of data.sprints || []) days.add(todayKey(new Date(x.d)));
+    if (!days.size) return null;
+    const sorted = [...days].sort(), today = todayKey();
+    const last = sorted[sorted.length - 1];
+    const w = Math.min(30, dayDiff(sorted[0], today) + 1);
+    let n = 0, longest = 0, run = 0;
+    for (let i = w - 1; i >= 0; i--) {
+      if (days.has(todayKey(new Date(Date.now() - i * 86400000)))) { n++; run = 0; }
+      else longest = Math.max(longest, ++run);
+    }
+    return { since: dayDiff(last, today), last, n, w, longest };
+  }
   function engineCheck() {
     const out = [];
     const add = (level, label, detail) => out.push({ level, label, detail });
@@ -1790,7 +1811,7 @@ const Stats = (() => {
     }
     return Object.values(byKey).sort((x, y) => (x[tsField] || 0) - (y[tsField] || 0));
   }
-  return { recordMul, recordDiv, recordSkill, recordBucket, recordQuiz, pickMulFacts, pickDivFacts, pickBucket, getFact, getDivFact, getSkill, skillState, itemState, factWeight, bucketWeight, summary, streakStatus, reset, exportRaw, importMerge, getPinHash, setPin, isAdvanced, isUnlocked, checkUnlocks, markSeen, hasSeen, mulFluentCount, overallMulMastery, mulSeenCount, recentAccuracy, nextUnlock, divMasteredCount, wordSolidCount, bigmulRecentRight, fracBasicSolid, fracOpsProgress, fracSolid, recordPlace, placeTrend, skillP, struggling, shaky, strugglingDomains, stubbornAnswer, isSlowFact, automaticCount, sprintReady, sprintPool, recordSprint, getSprints, sprintGoal, pickDueFacts, pickDueDivFacts, getHist, getErrlog, pickMasteredFact, dueBacklog, reviewQuota, getSnaps, weekStats, repairSnaps, engineCheck, savePlan, getPlans, recordError, errorPatterns, getDaily, markDaily };
+  return { recordMul, recordDiv, recordSkill, recordBucket, recordQuiz, pickMulFacts, pickDivFacts, pickBucket, getFact, getDivFact, getSkill, skillState, itemState, factWeight, bucketWeight, summary, streakStatus, reset, exportRaw, importMerge, getPinHash, setPin, isAdvanced, isUnlocked, checkUnlocks, markSeen, hasSeen, mulFluentCount, overallMulMastery, mulSeenCount, recentAccuracy, nextUnlock, divMasteredCount, wordSolidCount, bigmulRecentRight, fracBasicSolid, fracOpsProgress, fracSolid, recordPlace, placeTrend, skillP, struggling, shaky, practiceRhythm, strugglingDomains, stubbornAnswer, isSlowFact, automaticCount, sprintReady, sprintPool, recordSprint, getSprints, sprintGoal, pickDueFacts, pickDueDivFacts, getHist, getErrlog, pickMasteredFact, dueBacklog, reviewQuota, getSnaps, weekStats, repairSnaps, engineCheck, savePlan, getPlans, recordError, errorPatterns, getDaily, markDaily };
 })();
 
 // Merge helpers for cross-device sync (keep the richer record, union history)
@@ -4257,7 +4278,7 @@ function subAbsPerColumn(a, b) {
 // Keep in step with CACHE in sw.js — shown in the page footer so a stale
 // service-worker install is diagnosable from the device itself. Bump both
 // on every release, and stamp APP_UPDATED with the release date.
-const APP_VERSION = 'v77';
+const APP_VERSION = 'v78';
 const APP_UPDATED = '2026-12-03';
 // In-progress quiz survives refreshes/crashes/SW updates: every answer
 // keystroke snapshots the session to localStorage; a fresh page load resumes
@@ -6945,6 +6966,8 @@ function renderStatsModal() {
     tiles.appendChild(statTile('Last score', s.lastScore));
     tiles.appendChild(statTile('Mul mastery', s.mastery + '%'));
     m.appendChild(tiles);
+    const rh = Stats.practiceRhythm();
+    if (rh) m.appendChild(el('div', 'rhythm' + (rh.since >= 2 ? ' rhythm-gap' : ''), rhythmText(rh)));
 
     // Systematic error patterns — the "practice the right thing" signal.
     const pats = Stats.errorPatterns();
@@ -7368,6 +7391,11 @@ function renderStatsModal() {
 
 // Opens a clean, printable progress sheet in a new window (for sharing with
 // a teacher, sticking on the fridge, etc.). All inline — no external assets.
+function rhythmText(r) {
+  const last = new Date(r.last + 'T00:00:00Z').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+  const gap = r.since >= 2 ? `⏸ No practice for ${r.since} days (last: ${last}). A short session today gets the routine going again. ` : '📅 ';
+  return gap + `Practised ${r.n} of the last ${r.w} days · longest break ${r.longest} day${r.longest === 1 ? '' : 's'}`;
+}
 function openPrintView() {
   const s = Stats.summary();
   const snaps = Stats.getSnaps();
@@ -7406,6 +7434,7 @@ function openPrintView() {
   <div class="tile"><b>${s.mastery}%</b>Mul mastery</div>
   <div class="tile"><b>${s.streak.best}</b>Best streak</div>
 </div>
+${(() => { const rh = Stats.practiceRhythm(); return rh ? `<p class="small">${rhythmText(rh)}</p>` : ''; })()}
 <h2>By domain</h2>
 <table><thead><tr><th>Domain</th><th>Attempts</th><th>Accuracy</th><th>Mastery</th></tr></thead>
 <tbody>

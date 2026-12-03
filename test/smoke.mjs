@@ -1670,6 +1670,24 @@ check('a division fact he gets right is sprinted even when slow, four times as o
   dv.slow > 0 && dv.quick > 0 && Math.abs(dv.slow / dv.quick - 4) < 1e-9 && dv.learning, JSON.stringify(dv));
 check('division is at least 40% of the sprint draws once it is open', dv.share >= 0.4 - 1e-9, JSON.stringify(dv));
 
+console.log('31. the parent panel shows a break in practice, and the last 30 days');
+const rh = await page.evaluate(() => {
+  localStorage.clear(); Stats.reset();
+  const day = 86400000, now = Date.now();
+  const raw = Stats.exportRaw();
+  raw.hist = [12, 11, 10, 5, 4].map(n => ({ d: now - n * day, n: 10, c: 8, t: 300, k: 'quiz' }));
+  Stats.importMerge(raw);
+  const r = Stats.practiceRhythm();
+  state.showStats = true; render();
+  const box = document.querySelector('.rhythm');
+  const out = { r, text: box && box.textContent, gap: !!(box && box.classList.contains('rhythm-gap')) };
+  try { closeStats(); } catch {}
+  return out;
+});
+check('days since the last session, days practised and the longest break are counted',
+  rh.r && rh.r.since === 4 && rh.r.n === 5 && rh.r.w === 13 && rh.r.longest === 4, JSON.stringify(rh.r));
+check('a break of 2+ days is called out at the top of the panel', rh.gap && /No practice for 4 days/.test(rh.text) && /5 of the last 13 days/.test(rh.text), rh.text);
+
 console.log('13. a release is announced when the app is resumed, not only on reload');
 await page.goto(base);
 await page.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 20000 });
