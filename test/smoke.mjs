@@ -1652,6 +1652,24 @@ const fv = await page.evaluate(() => {
 check('a missed story variant is served on purpose until it is right twice in a row',
   fv.due === 'timesdiv' && fv.share > 0.3 && fv.aimed === 'timesdiv' && fv.after === null, JSON.stringify(fv));
 
+console.log('30. the sprint keeps division alive: known-but-slow division facts, four times as often, at least 40% of draws');
+const dv = await page.evaluate(() => {
+  localStorage.clear(); Stats.reset();
+  for (let r = 0; r < 8; r++) for (let a = 2; a <= 6; a++) for (let b = a; b <= 12; b++) Stats.recordMul(a, b, true, 2000);
+  Stats.importMerge({ unlocked: { division: true } });
+  const div = (a, b, seq, ms) => seq.split('').forEach(c => Stats.recordDiv(a, b, c === '1', ms));
+  div(3, 8, '11111101', 20000);   // right, but slow and one slip: was never sprinted
+  div(6, 6, '11110001', 11000);   // still being learned: stays out
+  div(4, 5, '11111111', 2500);    // quick
+  const pool = Stats.sprintPool(), w = (op, a, b) => (pool.find(p => p.op === op && p.a === a && p.b === b) || {}).w;
+  const tot = op => pool.filter(p => p.op === op).reduce((t, p) => t + p.w, 0);
+  return { slow: w('÷', 3, 8), quick: w('÷', 4, 5), learning: w('÷', 6, 6) === undefined,
+           share: tot('÷') / (tot('÷') + tot('×')) };
+});
+check('a division fact he gets right is sprinted even when slow, four times as often; one still being learned is not',
+  dv.slow > 0 && dv.quick > 0 && Math.abs(dv.slow / dv.quick - 4) < 1e-9 && dv.learning, JSON.stringify(dv));
+check('division is at least 40% of the sprint draws once it is open', dv.share >= 0.4 - 1e-9, JSON.stringify(dv));
+
 console.log('13. a release is announced when the app is resumed, not only on reload');
 await page.goto(base);
 await page.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 20000 });
